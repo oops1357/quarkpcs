@@ -24,8 +24,8 @@ impl AppState {
         backup_supervisor: Arc<BackupSupervisor>,
         db: DbPool,
         config: Arc<AppConfig>,
+        ws_tx: broadcast::Sender<WsMessage>,
     ) -> Self {
-        let (ws_tx, _) = broadcast::channel(256);
         Self {
             quark,
             transfer_manager,

@@ -17,7 +17,7 @@ pub struct BackupConfigResponse {
     pub direction: String,
     pub enabled: bool,
     pub watch_mode: String,
-    pub poll_interval_secs: u64,
+    pub poll_interval_secs: i64,
     pub conflict_strategy: String,
     pub include_patterns: Option<String>,
     pub exclude_patterns: Option<String>,
@@ -94,6 +94,7 @@ pub async fn create_config(
         Err(e) => return Json(serde_json::json!({"code": 1, "message": format!("{e}")})),
     };
 
+    let poll_secs = body.poll_interval_secs.unwrap_or(3600) as i64;
     let result = conn.execute(
         "INSERT INTO backup_configs (name, local_path, remote_pdir_fid, direction, enabled, watch_mode, \
         poll_interval_secs, conflict_strategy, include_patterns, exclude_patterns, max_file_size_bytes) \
@@ -104,7 +105,7 @@ pub async fn create_config(
             body.remote_pdir_fid.as_deref().unwrap_or("0"),
             body.direction.as_deref().unwrap_or("upload"),
             body.watch_mode.as_deref().unwrap_or("realtime"),
-            body.poll_interval_secs.unwrap_or(3600),
+            poll_secs,
             body.conflict_strategy.as_deref().unwrap_or("overwrite"),
             body.include_patterns,
             body.exclude_patterns,
@@ -115,7 +116,6 @@ pub async fn create_config(
     match result {
         Ok(_) => {
             let id = conn.last_insert_rowid();
-            // Auto-start engine if watch_mode is realtime or poll
             let config = BackupConfig {
                 id,
                 name: body.name,
@@ -124,7 +124,7 @@ pub async fn create_config(
                 direction: body.direction.unwrap_or_else(|| "upload".into()),
                 enabled: true,
                 watch_mode: body.watch_mode.unwrap_or_else(|| "realtime".into()),
-                poll_interval_secs: body.poll_interval_secs.unwrap_or(3600),
+                poll_interval_secs: poll_secs as u64,
                 conflict_strategy: body.conflict_strategy.unwrap_or_else(|| "overwrite".into()),
                 include_patterns: body.include_patterns,
                 exclude_patterns: body.exclude_patterns,
@@ -147,6 +147,7 @@ pub async fn update_config(
         Err(e) => return Json(serde_json::json!({"code": 1, "message": format!("{e}")})),
     };
 
+    let poll_secs = body.poll_interval_secs.unwrap_or(3600) as i64;
     conn.execute(
         "UPDATE backup_configs SET name=?1, local_path=?2, remote_pdir_fid=?3, direction=?4, \
         watch_mode=?5, poll_interval_secs=?6, conflict_strategy=?7, include_patterns=?8, \
@@ -157,7 +158,7 @@ pub async fn update_config(
             body.remote_pdir_fid.as_deref().unwrap_or("0"),
             body.direction.as_deref().unwrap_or("upload"),
             body.watch_mode.as_deref().unwrap_or("realtime"),
-            body.poll_interval_secs.unwrap_or(3600),
+            poll_secs,
             body.conflict_strategy.as_deref().unwrap_or("overwrite"),
             body.include_patterns,
             body.exclude_patterns,
@@ -181,7 +182,6 @@ pub async fn delete_config(
 }
 
 pub async fn trigger(
-    State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({"code": 0, "data": {"config_id": id}, "message": "Backup triggered"}))
@@ -214,23 +214,70 @@ pub async fn history(
 ) -> Json<serde_json::Value> {
     let page = q.page.unwrap_or(1);
     let page_size = q.page_size.unwrap_or(20);
-    let offset = (page - 1) * page_size;
+    let offset = (page - 1) as i64 * page_size as i64;
     let mut results = Vec::new();
 
     if let Ok(conn) = state.db.get() {
-        let sql = if q.config_id.is_some() {
-            "SELECT * FROM backup_history WHERE config_id=?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3"
+        if let Some(cid) = q.config_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, config_id, status, trigger, files_scanned, files_uploaded, \
+                files_skipped, files_failed, total_bytes, transferred_bytes, error_message, \
+                started_at, finished_at FROM backup_history \
+                WHERE config_id=?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3"
+            ).ok();
+            if let Some(ref mut stmt) = stmt {
+                if let Ok(rows) = stmt.query_map(params![cid, page_size, offset], |row| {
+                    Ok(serde_json::json!({
+                        "id": row.get::<_, i64>(0)?,
+                        "config_id": row.get::<_, i64>(1)?,
+                        "status": row.get::<_, String>(2)?,
+                        "trigger": row.get::<_, String>(3)?,
+                        "files_scanned": row.get::<_, i64>(4)?,
+                        "files_uploaded": row.get::<_, i64>(5)?,
+                        "files_skipped": row.get::<_, i64>(6)?,
+                        "files_failed": row.get::<_, i64>(7)?,
+                        "total_bytes": row.get::<_, i64>(8)?,
+                        "transferred_bytes": row.get::<_, i64>(9)?,
+                        "error_message": row.get::<_, Option<String>>(10)?,
+                        "started_at": row.get::<_, String>(11)?,
+                        "finished_at": row.get::<_, Option<String>>(12)?,
+                    }))
+                }) {
+                    for row in rows.flatten() {
+                        results.push(row);
+                    }
+                }
+            }
         } else {
-            "SELECT * FROM backup_history ORDER BY started_at DESC LIMIT ?1 OFFSET ?2"
-        };
-
-        let mut stmt = conn.prepare(sql).ok();
-        if let Some(ref mut stmt) = stmt {
-            let rows = if let Some(cid) = q.config_id {
-                stmt.query_map(params![cid, page_size, offset], |_| Ok(())).ok()
-            } else {
-                stmt.query_map(params![page_size, offset], |_| Ok(())).ok()
-            };
+            let mut stmt = conn.prepare(
+                "SELECT id, config_id, status, trigger, files_scanned, files_uploaded, \
+                files_skipped, files_failed, total_bytes, transferred_bytes, error_message, \
+                started_at, finished_at FROM backup_history \
+                ORDER BY started_at DESC LIMIT ?1 OFFSET ?2"
+            ).ok();
+            if let Some(ref mut stmt) = stmt {
+                if let Ok(rows) = stmt.query_map(params![page_size, offset], |row| {
+                    Ok(serde_json::json!({
+                        "id": row.get::<_, i64>(0)?,
+                        "config_id": row.get::<_, i64>(1)?,
+                        "status": row.get::<_, String>(2)?,
+                        "trigger": row.get::<_, String>(3)?,
+                        "files_scanned": row.get::<_, i64>(4)?,
+                        "files_uploaded": row.get::<_, i64>(5)?,
+                        "files_skipped": row.get::<_, i64>(6)?,
+                        "files_failed": row.get::<_, i64>(7)?,
+                        "total_bytes": row.get::<_, i64>(8)?,
+                        "transferred_bytes": row.get::<_, i64>(9)?,
+                        "error_message": row.get::<_, Option<String>>(10)?,
+                        "started_at": row.get::<_, String>(11)?,
+                        "finished_at": row.get::<_, Option<String>>(12)?,
+                    }))
+                }) {
+                    for row in rows.flatten() {
+                        results.push(row);
+                    }
+                }
+            }
         }
     }
 
@@ -238,7 +285,7 @@ pub async fn history(
 }
 
 pub async fn history_files(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Path(_history_id): Path<i64>,
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({"code": 0, "data": [], "message": "ok"}))
@@ -249,9 +296,7 @@ pub async fn status(
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "code": 0,
-        "data": {
-            "running_configs": [],
-        },
+        "data": { "running_configs": [] },
         "message": "ok"
     }))
 }

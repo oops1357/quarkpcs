@@ -11,16 +11,18 @@ pub fn create_pool(db_path: &Path) -> Result<DbPool, Box<dyn std::error::Error>>
     let manager = SqliteConnectionManager::file(db_path);
     let pool = Pool::builder().max_size(8).build(manager)?;
 
-    // Enable WAL mode and foreign keys
     let conn = pool.get()?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
     Ok(pool)
 }
 
+/// Run migrations embedded at compile time via include_str!.
+/// This works in both dev and deployed binaries.
 pub fn run_migrations(pool: &DbPool) -> Result<(), Box<dyn std::error::Error>> {
     let conn = pool.get()?;
 
+    // Check current version
     let current_version: i32 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM _migrations",
@@ -29,29 +31,12 @@ pub fn run_migrations(pool: &DbPool) -> Result<(), Box<dyn std::error::Error>> {
         )
         .unwrap_or(0);
 
-    let migrations_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    if !migrations_dir.exists() {
-        return Ok(());
-    }
+    // All migration SQLs (version -> SQL)
+    let migrations: &[(i32, &str)] = &[(1, include_str!("../../migrations/001_initial.sql"))];
 
-    let mut entries: Vec<_> = std::fs::read_dir(&migrations_dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().map_or(false, |ext| ext == "sql"))
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let version: i32 = name_str
-            .split('_')
-            .next()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-
-        if version > current_version {
-            let sql = std::fs::read_to_string(entry.path())?;
-            conn.execute_batch(&sql)?;
+    for (version, sql) in migrations {
+        if *version > current_version {
+            conn.execute_batch(sql)?;
         }
     }
 

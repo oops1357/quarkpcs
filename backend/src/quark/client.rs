@@ -1,7 +1,7 @@
 use super::api::ApiClient;
-use super::error::Result;
+use super::error::{QuarkApiError, Result};
 use super::list::ListBuilder;
-use super::types::{DownloadInfo, ListPage, QuarkEntry, UserInfo};
+use super::types::{BreadcrumbItem, DownloadInfo, ListPage, QuarkEntry, UserInfo};
 
 pub struct QuarkClientBuilder {
     cookie: Option<String>,
@@ -27,10 +27,7 @@ impl QuarkClientBuilder {
     }
 
     pub fn build(self) -> Result<QuarkClient> {
-        let api = ApiClient::new(
-            self.cookie.as_deref(),
-            self.api_base_url.as_deref(),
-        )?;
+        let api = ApiClient::new(self.cookie.as_deref(), self.api_base_url.as_deref())?;
         Ok(QuarkClient { api })
     }
 }
@@ -57,7 +54,7 @@ impl QuarkClient {
         self.api.cookie_str()
     }
 
-    // ---- File operations ----
+    // ---- File list operations ----
 
     pub fn list(&self) -> ListBuilder {
         ListBuilder::new(&self.api)
@@ -101,20 +98,19 @@ impl QuarkClient {
             .await?;
 
         let data = resp.data.ok_or_else(|| {
-            super::error::QuarkApiError::Parse("No data in search response".into())
+            QuarkApiError::Parse("No data in search response".into())
         })?;
 
-        let list: Vec<QuarkEntry> = serde_json::from_value(
-            data.get("list")
-                .cloned()
-                .unwrap_or(serde_json::json!([])),
-        )?;
+        let list: Vec<QuarkEntry> =
+            serde_json::from_value(data.get("list").cloned().unwrap_or(serde_json::json!([])))?;
+
+        let total = data
+            .get("total")
+            .and_then(|t| t.as_u64())
+            .unwrap_or(list.len() as u64);
 
         Ok(ListPage {
-            total: data
-                .get("total")
-                .and_then(|t| t.as_u64())
-                .unwrap_or(0),
+            total,
             page,
             page_size,
             has_more: list.len() == page_size as usize,
@@ -129,26 +125,36 @@ impl QuarkClient {
 
         let resp = self
             .api
-            .get::<QuarkEntry>("/1/clouddrive/file/info", Some(&params))
+            .get::<serde_json::Value>("/1/clouddrive/file/info", Some(&params))
             .await?;
 
-        resp.data.ok_or_else(|| {
-            super::error::QuarkApiError::NotFound(format!("File not found: {fid}"))
-        })
+        let data = resp.data.ok_or_else(|| {
+            QuarkApiError::NotFound(format!("File not found: {fid}"))
+        })?;
+
+        // API returns { "list": [...] }, extract first entry
+        if let Some(list) = data.get("list").and_then(|v| v.as_array()) {
+            if let Some(first) = list.first() {
+                return Ok(serde_json::from_value(first.clone())?);
+            }
+        }
+
+        // Fallback: try deserializing data directly
+        Ok(serde_json::from_value(data)?)
     }
 
-    pub async fn get_breadcrumb(&self, fid: &str) -> Result<Vec<super::types::BreadcrumbItem>> {
+    pub async fn get_breadcrumb(&self, fid: &str) -> Result<Vec<BreadcrumbItem>> {
         let mut path = Vec::new();
         let mut current_fid = fid.to_string();
 
         loop {
             let entry = self.get_info(&current_fid).await?;
-            path.push(super::types::BreadcrumbItem {
+            path.push(BreadcrumbItem {
                 fid: current_fid.clone(),
                 name: entry.name.clone(),
             });
             if entry.parent_fid == "0" || entry.parent_fid == current_fid {
-                path.push(super::types::BreadcrumbItem {
+                path.push(BreadcrumbItem {
                     fid: "0".into(),
                     name: "根目录".into(),
                 });
@@ -173,12 +179,21 @@ impl QuarkClient {
 
         let resp = self
             .api
-            .post::<QuarkEntry>("/1/clouddrive/file", Some(&body), Some(&params))
+            .post::<serde_json::Value>("/1/clouddrive/file", Some(&body), Some(&params))
             .await?;
 
-        resp.data.ok_or_else(|| {
-            super::error::QuarkApiError::Parse("Failed to create folder".into())
-        })
+        let data = resp.data.ok_or_else(|| {
+            QuarkApiError::Parse("Failed to create folder".into())
+        })?;
+
+        // Try extracting from "list" or deserialize directly
+        if let Some(list) = data.get("list").and_then(|v| v.as_array()) {
+            if let Some(first) = list.first() {
+                return Ok(serde_json::from_value(first.clone())?);
+            }
+        }
+
+        Ok(serde_json::from_value(data)?)
     }
 
     pub async fn rename(&self, fid: &str, new_name: &str) -> Result<()> {
@@ -193,9 +208,7 @@ impl QuarkClient {
     }
 
     pub async fn delete(&self, fids: &[&str]) -> Result<()> {
-        let body = serde_json::json!({
-            "fids": fids,
-        });
+        let body = serde_json::json!({ "fids": fids });
         self.api
             .post::<serde_json::Value>("/1/clouddrive/file/delete", Some(&body), None)
             .await?;
@@ -214,38 +227,28 @@ impl QuarkClient {
     }
 
     pub async fn get_download_info(&self, fid: &str) -> Result<DownloadInfo> {
-        let body = serde_json::json!({
-            "fids": [fid],
-        });
+        let body = serde_json::json!({ "fids": [fid] });
         let resp = self
             .api
             .post::<serde_json::Value>("/1/clouddrive/file/download", Some(&body), None)
             .await?;
 
-        let data = resp.data.ok_or_else(|| {
-            super::error::QuarkApiError::Parse("No download data".into())
-        })?;
+        let data = resp
+            .data
+            .ok_or_else(|| QuarkApiError::Parse("No download data".into()))?;
 
         let items = data
             .get("list")
             .and_then(|l| l.as_array())
-            .ok_or_else(|| {
-                super::error::QuarkApiError::Parse("No download list".into())
-            })?;
+            .ok_or_else(|| QuarkApiError::Parse("No download list".into()))?;
 
-        let item = items.first().ok_or_else(|| {
-            super::error::QuarkApiError::NotFound("No download URL".into())
-        })?;
+        let item = items
+            .first()
+            .ok_or_else(|| QuarkApiError::NotFound("No download URL".into()))?;
 
         Ok(DownloadInfo {
-            download_url: item["download_url"]
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
-            file_name: item["file_name"]
-                .as_str()
-                .unwrap_or("unknown")
-                .to_string(),
+            download_url: item["download_url"].as_str().unwrap_or("").to_string(),
+            file_name: item["file_name"].as_str().unwrap_or("unknown").to_string(),
             file_size: item["file_size"].as_u64().unwrap_or(0),
             md5: item["md5"].as_str().map(|s| s.to_string()),
         })
@@ -257,9 +260,9 @@ impl QuarkClient {
             .get::<serde_json::Value>("/account/info", None)
             .await?;
 
-        let data = resp.data.ok_or_else(|| {
-            super::error::QuarkApiError::Auth("Cannot get account info".into())
-        })?;
+        let data = resp
+            .data
+            .ok_or_else(|| QuarkApiError::Auth("Cannot get account info".into()))?;
 
         Ok(UserInfo {
             user_id: data["user_id"].as_str().map(|s| s.to_string()),

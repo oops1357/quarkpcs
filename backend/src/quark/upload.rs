@@ -46,7 +46,7 @@ impl QuarkClient {
         // Compute hashes for fast-transfer check
         let file_bytes = std::fs::read(local_path)?;
         let md5 = format!("{:x}", md5::compute(&file_bytes));
-        let sha1 = {
+        let file_sha1 = {
             let mut hasher = Sha256::new();
             hasher.update(&file_bytes);
             format!("{:x}", hasher.finalize())
@@ -58,7 +58,7 @@ impl QuarkClient {
             "pdir_fid": pdir_fid,
             "size": file_size,
             "md5": md5,
-            "sha1": sha1,
+            "sha1": file_sha1,
             "conflict_strategy": conflict,
         });
 

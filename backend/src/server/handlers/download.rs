@@ -33,7 +33,6 @@ pub async fn start(
 ) -> Json<serde_json::Value> {
     let local_dir = body.local_dir.unwrap_or_else(|| state.config.download.dir.clone());
 
-    // Get file info for name
     let remote_name = match state.quark.get_info(&body.fid).await {
         Ok(entry) => entry.name,
         Err(e) => return Json(serde_json::json!({"code": 1, "message": format!("{e}")})),
@@ -92,8 +91,8 @@ pub async fn pause(
 }
 
 pub async fn resume(
-    State(state): State<AppState>,
-    Json(body): Json<TaskActionBody>,
+    State(_state): State<AppState>,
+    Json(_body): Json<TaskActionBody>,
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({"code": 0, "data": null, "message": "TODO"}))
 }
@@ -112,6 +111,7 @@ pub async fn tasks(
     State(state): State<AppState>,
     Query(q): Query<TasksQuery>,
 ) -> Json<serde_json::Value> {
+    use std::sync::atomic::Ordering;
     let tasks = state.transfer_manager
         .list_tasks(Some("download"), q.status.as_deref())
         .await;
@@ -123,8 +123,8 @@ pub async fn tasks(
             "local_path": t.local_path,
             "status": t.status_str(),
             "percent": t.percent(),
-            "file_size": t.file_size,
-            "transferred_bytes": t.transferred_bytes,
+            "file_size": t.file_size.load(Ordering::SeqCst),
+            "transferred_bytes": t.transferred_bytes.load(Ordering::SeqCst),
             "created_at": t.created_at.to_rfc3339(),
         })
     }).collect();
@@ -135,6 +135,7 @@ pub async fn tasks(
 pub async fn progress(
     State(state): State<AppState>,
 ) -> Json<serde_json::Value> {
+    use std::sync::atomic::Ordering;
     let tasks = state.transfer_manager
         .list_tasks(Some("download"), Some("running"))
         .await;
@@ -144,9 +145,9 @@ pub async fn progress(
             "task_id": t.id,
             "remote_name": t.remote_name,
             "percent": t.percent(),
-            "transferred_bytes": t.transferred_bytes,
-            "total_bytes": t.file_size,
-            "speed_bytes_per_sec": t.speed_bytes_per_sec,
+            "transferred_bytes": t.transferred_bytes.load(Ordering::SeqCst),
+            "total_bytes": t.file_size.load(Ordering::SeqCst),
+            "speed_bytes_per_sec": t.speed_bytes_per_sec.load(Ordering::SeqCst),
             "status": t.status_str(),
         })
     }).collect();

@@ -1,6 +1,6 @@
 # QuarkPCS
 
-夸克网盘客户端 — Web UI 文件管理 + 自动备份。架构复刻 BaiduPCS-Rust。
+夸克网盘客户端 — Web UI 文件管理 + 自动备份。
 
 ## 下载使用（推荐）
 

@@ -16,16 +16,13 @@ pub struct TransferManager {
     upload_semaphore: Arc<Semaphore>,
     ws_tx: broadcast::Sender<WsMessage>,
     quark: QuarkClient,
-    download_dir: String,
-    max_concurrent_downloads: usize,
-    max_concurrent_uploads: usize,
 }
 
 impl TransferManager {
     pub fn new(
         quark: QuarkClient,
         ws_tx: broadcast::Sender<WsMessage>,
-        download_dir: String,
+        _download_dir: String,
         max_concurrent_downloads: usize,
         max_concurrent_uploads: usize,
     ) -> Self {
@@ -36,9 +33,6 @@ impl TransferManager {
             upload_semaphore: Arc::new(Semaphore::new(max_concurrent_uploads)),
             ws_tx,
             quark,
-            download_dir,
-            max_concurrent_downloads,
-            max_concurrent_uploads,
         }
     }
 

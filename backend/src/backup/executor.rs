@@ -13,7 +13,6 @@ use tracing::{info, warn};
 pub struct BackupExecutor {
     config: BackupConfig,
     quark: QuarkClient,
-    transfer_manager: Arc<TransferManager>,
     db: DbPool,
     ws_tx: broadcast::Sender<WsMessage>,
 }
@@ -22,23 +21,19 @@ impl BackupExecutor {
     pub fn new(
         config: BackupConfig,
         quark: QuarkClient,
-        transfer_manager: Arc<TransferManager>,
+        _transfer_manager: Arc<TransferManager>,
         db: DbPool,
         ws_tx: broadcast::Sender<WsMessage>,
     ) -> Self {
         Self {
             config,
             quark,
-            transfer_manager,
             db,
             ws_tx,
         }
     }
 
-    pub async fn execute_upload(
-        &self,
-        diff: ScanDiff,
-    ) -> Result<(), String> {
+    pub async fn execute_upload(&self, diff: ScanDiff) -> Result<(), String> {
         let mut recorder = BackupHistoryRecorder::new(self.db.clone(), self.config.id);
         let history_id = recorder.record_start("manual").await?;
 
@@ -47,8 +42,13 @@ impl BackupExecutor {
         let mut failed: u64 = 0;
         let skipped = diff.unchanged.len() as u64 + diff.deleted_files.len() as u64;
 
-        info!("Backup {history_id}: {} new, {} changed, {} skipped",
-            diff.new_files.len(), diff.changed_files.len(), skipped);
+        info!(
+            "Backup {}: {} new, {} changed, {} skipped",
+            history_id,
+            diff.new_files.len(),
+            diff.changed_files.len(),
+            skipped
+        );
 
         // Upload new files
         for entry in &diff.new_files {
@@ -79,19 +79,6 @@ impl BackupExecutor {
                         .await?;
                 }
             }
-
-            // Broadcast progress
-            let _ = self.ws_tx.send(WsMessage::BackupProgress {
-                config_id: self.config.id,
-                config_name: self.config.name.clone(),
-                phase: "uploading".into(),
-                files_scanned: total_files as u64,
-                files_uploaded: uploaded,
-                files_skipped: skipped,
-                files_failed: failed,
-                total_bytes: 0,
-                transferred_bytes: 0,
-            });
         }
 
         // Upload changed files
@@ -116,11 +103,23 @@ impl BackupExecutor {
             }
         }
 
-        // Handle deleted files (remove from cloud if configured)
+        // Handle deleted files
         for path in &diff.deleted_files {
-            // Optionally delete remote copy
             info!("File deleted locally: {path}");
         }
+
+        // Broadcast progress
+        let _ = self.ws_tx.send(WsMessage::BackupProgress {
+            config_id: self.config.id,
+            config_name: self.config.name.clone(),
+            phase: "uploading".into(),
+            files_scanned: total_files as u64,
+            files_uploaded: uploaded,
+            files_skipped: skipped,
+            files_failed: failed,
+            total_bytes: 0,
+            transferred_bytes: 0,
+        });
 
         recorder.record_completion().await?;
 
@@ -134,19 +133,15 @@ impl BackupExecutor {
     }
 
     async fn upload_single(&self, entry: &FileEntry) -> Result<(), String> {
-        // Spawn upload via transfer manager
-        let task_id = self
-            .transfer_manager
-            .start_download(
-                entry.relative_path.clone(),
-                entry.relative_path.clone(),
-                self.config.remote_pdir_fid.clone(),
+        self.quark
+            .upload_file(
+                &entry.absolute_path,
+                &self.config.remote_pdir_fid,
+                &self.config.conflict_strategy,
+                Some(&entry.relative_path),
             )
             .await
-            .map_err(|e| e.to_string())?;
-
-        // Note: In a full implementation, we'd track the task completion here
-        // For now, schedule and return
-        Ok(())
+            .map(|_| ())
+            .map_err(|e| format!("{e}"))
     }
 }

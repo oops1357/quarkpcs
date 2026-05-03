@@ -67,8 +67,8 @@ pub async fn pause(
 }
 
 pub async fn resume(
-    State(state): State<AppState>,
-    Json(body): Json<TaskActionBody>,
+    State(_state): State<AppState>,
+    Json(_body): Json<TaskActionBody>,
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({"code": 0, "data": null, "message": "ok"}))
 }
@@ -87,6 +87,7 @@ pub async fn tasks(
     State(state): State<AppState>,
     Query(q): Query<TasksQuery>,
 ) -> Json<serde_json::Value> {
+    use std::sync::atomic::Ordering;
     let tasks = state.transfer_manager
         .list_tasks(Some("upload"), q.status.as_deref())
         .await;
@@ -97,7 +98,7 @@ pub async fn tasks(
             "remote_name": t.remote_name,
             "status": t.status_str(),
             "percent": t.percent(),
-            "file_size": t.file_size,
+            "file_size": t.file_size.load(Ordering::SeqCst),
         })
     }).collect();
 
@@ -107,6 +108,7 @@ pub async fn tasks(
 pub async fn progress(
     State(state): State<AppState>,
 ) -> Json<serde_json::Value> {
+    use std::sync::atomic::Ordering;
     let tasks = state.transfer_manager
         .list_tasks(Some("upload"), Some("running"))
         .await;
@@ -116,8 +118,8 @@ pub async fn progress(
             "task_id": t.id,
             "remote_name": t.remote_name,
             "percent": t.percent(),
-            "transferred_bytes": t.transferred_bytes,
-            "total_bytes": t.file_size,
+            "transferred_bytes": t.transferred_bytes.load(Ordering::SeqCst),
+            "total_bytes": t.file_size.load(Ordering::SeqCst),
             "status": t.status_str(),
         })
     }).collect();
