@@ -1,0 +1,33 @@
+[server]
+host = "0.0.0.0"
+port = 18888
+cors_origins = []
+
+[quark]
+# Quark netdisk cookie - set here or via QUARKPCS_COOKIE env var or --cookie CLI flag
+cookie = ""
+# API base URL (typically doesn't need change)
+api_base_url = "https://drive-pc.quark.cn"
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+[download]
+dir = "./downloads"
+max_concurrent = 3
+chunk_size = 8388608
+sub_chunks = 8
+conflict_strategy = "overwrite"
+auto_resume = true
+
+[upload]
+max_concurrent = 2
+chunk_size = 4194304
+conflict_strategy = "overwrite"
+auto_resume = true
+
+[backup]
+default_poll_interval_secs = 3600
+debounce_secs = 5
+auto_resume = false
+
+[db]
+path = "data/quarkpcs.db"

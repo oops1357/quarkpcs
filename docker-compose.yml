@@ -1,0 +1,18 @@
+version: "3.9"
+
+services:
+  quarkpcs:
+    build: .
+    container_name: quarkpcs
+    ports:
+      - "18888:18888"
+    volumes:
+      - ./data:/app/data
+      - ./downloads:/app/downloads
+      - ./config:/app/config
+    environment:
+      - TZ=Asia/Shanghai
+      - RUST_LOG=quarkpcs=info
+      # Set your Quark cookie here or via settings UI
+      # - QUARKPCS_COOKIE=your_cookie_here
+    restart: unless-stopped

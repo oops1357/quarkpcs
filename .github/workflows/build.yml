@@ -1,0 +1,120 @@
+name: Build Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            exe: QuarkPCS.exe
+            asset: QuarkPCS-windows-x64.zip
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            exe: quarkpcs
+            asset: QuarkPCS-linux-x64.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---- Node ----
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build Frontend
+        run: |
+          cd frontend
+          npm install
+          npm run build
+        shell: bash
+
+      # ---- Rust ----
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "backend"
+
+      - name: Build Backend
+        run: |
+          cd backend
+          cargo build --release
+
+      # ---- Package ----
+      - name: Prepare dist (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist/config dist/data dist/downloads
+          cp backend/target/release/quarkpcs.exe dist/QuarkPCS.exe
+          cp backend/config/app.toml.example dist/config/
+          cat > dist/README.txt << 'EOF'
+          QuarkPCS - 夸克网盘客户端
+
+          使用方法:
+          1. 双击 QuarkPCS.exe 启动
+          2. 浏览器打开 http://localhost:18888
+          3. 在「设置」页面填入夸克网盘 Cookie
+          4. 首次运行会自动创建 config/app.toml
+
+          Cookie 获取方法:
+          浏览器登录 pan.quark.cn -> F12 -> Network -> 复制 Cookie
+          EOF
+
+      - name: Prepare dist (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist/config dist/data dist/downloads
+          cp backend/target/release/quarkpcs dist/QuarkPCS
+          chmod +x dist/QuarkPCS
+          cp backend/config/app.toml.example dist/config/
+
+      # ---- Create archive ----
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd dist
+          7z a -tzip ../QuarkPCS-windows-x64.zip .
+
+      - name: Tar (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd dist
+          tar czf ../QuarkPCS-linux-x64.tar.gz .
+
+      # ---- Upload artifact ----
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuarkPCS-${{ matrix.target }}
+          path: dist/
+
+      # ---- Create Release on tag ----
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "QuarkPCS ${{ github.ref_name }}"
+          files: ${{ matrix.asset }}
+          draft: false
+          generate_release_notes: true
